@@ -70,6 +70,7 @@ func (n *Node) beginElectionLocked() (RequestVoteArgs, []int) {
 	n.currentTerm++
 	n.votedFor = n.id
 	n.leaderID = -1
+	n.persistLocked()
 	n.resetElectionTimerLocked()
 
 	args := RequestVoteArgs{

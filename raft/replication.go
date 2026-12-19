@@ -14,6 +14,7 @@ func (n *Node) Propose(command any) (index int, term int, isLeader bool) {
 		Term:    n.currentTerm,
 		Command: command,
 	})
+	n.persistLocked()
 	index = n.lastLogIndexLocked()
 	term = n.currentTerm
 	n.lastHeartbeat = time.Now()

@@ -27,6 +27,7 @@ func (n *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	if canVote && n.isLogUpToDateLocked(args.LastLogIndex, args.LastLogTerm) {
 		n.votedFor = args.CandidateID
 		n.resetElectionTimerLocked()
+		n.persistLocked()
 		reply.VoteGranted = true
 	}
 
@@ -73,18 +74,24 @@ func (n *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 		return reply
 	}
 
+	logChanged := false
 	for i, entry := range args.Entries {
 		idx := args.PrevLogIndex + 1 + i
 		if idx < len(n.log) {
 			if n.log[idx].Term != entry.Term {
 				n.log = n.log[:idx]
 				n.log = append(n.log, args.Entries[i:]...)
+				logChanged = true
 				break
 			}
 		} else {
 			n.log = append(n.log, args.Entries[i:]...)
+			logChanged = true
 			break
 		}
+	}
+	if logChanged {
+		n.persistLocked()
 	}
 
 	lastNewIndex := args.PrevLogIndex + len(args.Entries)

@@ -45,6 +45,7 @@ type Config struct {
 	HeartbeatInterval  time.Duration
 	TickInterval       time.Duration
 	ApplyCh            chan ApplyMsg
+	Persister          Persister
 }
 
 func DefaultConfig() Config {
@@ -90,6 +91,7 @@ type Node struct {
 	id        int
 	peers     []int // includes self
 	transport Transport
+	persister Persister
 	cfg       Config
 
 	currentTerm int
@@ -123,6 +125,7 @@ func NewNode(id int, peers []int, transport Transport, cfg Config) *Node {
 		id:         id,
 		peers:      peersCopy,
 		transport:  transport,
+		persister:  cfg.Persister,
 		cfg:        cfg,
 		votedFor:   -1,
 		leaderID:   -1,
@@ -134,8 +137,37 @@ func NewNode(id int, peers []int, transport Transport, cfg Config) *Node {
 		stopCh:     make(chan struct{}),
 	}
 	n.applyCond = sync.NewCond(&n.mu)
+	n.restoreState()
 	n.resetElectionTimerLocked()
 	return n
+}
+
+func (n *Node) restoreState() {
+	if n.persister == nil {
+		return
+	}
+	state, err := n.persister.Load()
+	if err != nil {
+		return
+	}
+	n.currentTerm = state.CurrentTerm
+	n.votedFor = state.VotedFor
+	if len(state.Log) > 0 {
+		n.log = state.Log
+	}
+}
+
+func (n *Node) persistLocked() {
+	if n.persister == nil {
+		return
+	}
+	logCopy := make([]LogEntry, len(n.log))
+	copy(logCopy, n.log)
+	_ = n.persister.Save(PersistentState{
+		CurrentTerm: n.currentTerm,
+		VotedFor:    n.votedFor,
+		Log:         logCopy,
+	})
 }
 
 func (n *Node) CommitIndex() int {
@@ -173,6 +205,7 @@ func (n *Node) becomeFollowerLocked(term int) {
 		n.currentTerm = term
 		n.votedFor = -1
 		n.leaderID = -1
+		n.persistLocked()
 	}
 	n.role = Follower
 }
