@@ -3,14 +3,16 @@ package raft
 import "time"
 
 func (n *Node) Start() {
-	n.wg.Add(1)
+	n.wg.Add(2)
 	go n.run()
+	go n.applier()
 }
 
 func (n *Node) Stop() {
 	n.stopOnce.Do(func() {
 		n.mu.Lock()
 		n.stopped = true
+		n.applyCond.Broadcast()
 		n.mu.Unlock()
 		close(n.stopCh)
 	})
@@ -46,10 +48,9 @@ func (n *Node) tick() {
 	case Leader:
 		if now.Sub(n.lastHeartbeat) >= n.cfg.HeartbeatInterval {
 			n.lastHeartbeat = now
-			args := n.makeHeartbeatArgsLocked()
-			peers := n.peers
+			batches := n.makeAppendEntriesMapLocked()
 			n.mu.Unlock()
-			n.broadcastHeartbeats(args, peers)
+			n.replicateToPeers(batches)
 			return
 		}
 	case Follower, Candidate:
@@ -120,9 +121,9 @@ func (n *Node) sendRequestVotes(args RequestVoteArgs, peers []int) {
 
 			votes++
 			if votes >= majority {
-				hbArgs, hbPeers := n.becomeLeaderLocked()
+				batches := n.becomeLeaderLocked()
 				n.mu.Unlock()
-				n.broadcastHeartbeats(hbArgs, hbPeers)
+				n.replicateToPeers(batches)
 				return
 			}
 
@@ -131,7 +132,7 @@ func (n *Node) sendRequestVotes(args RequestVoteArgs, peers []int) {
 	}
 }
 
-func (n *Node) becomeLeaderLocked() (AppendEntriesArgs, []int) {
+func (n *Node) becomeLeaderLocked() map[int]AppendEntriesArgs {
 	n.role = Leader
 	n.leaderID = n.id
 	n.lastHeartbeat = time.Now()
@@ -145,43 +146,5 @@ func (n *Node) becomeLeaderLocked() (AppendEntriesArgs, []int) {
 		n.matchIndex[peerID] = 0
 	}
 
-	return n.makeHeartbeatArgsLocked(), n.peers
-}
-
-func (n *Node) makeHeartbeatArgsLocked() AppendEntriesArgs {
-	prevIdx := n.lastLogIndexLocked()
-	return AppendEntriesArgs{
-		Term:         n.currentTerm,
-		LeaderID:     n.id,
-		PrevLogIndex: prevIdx,
-		PrevLogTerm:  n.log[prevIdx].Term,
-		LeaderCommit: n.commitIndex,
-	}
-}
-
-func (n *Node) broadcastHeartbeats(args AppendEntriesArgs, peers []int) {
-	for _, peerID := range peers {
-		if peerID == n.id {
-			continue
-		}
-
-		go func(peer int) {
-			reply, ok := n.transport.SendAppendEntries(peer, args)
-			if !ok {
-				return
-			}
-
-			n.mu.Lock()
-			defer n.mu.Unlock()
-
-			if n.stopped {
-				return
-			}
-
-			if reply.Term > n.currentTerm {
-				n.becomeFollowerLocked(reply.Term)
-				n.resetElectionTimerLocked()
-			}
-		}(peerID)
-	}
+	return n.makeAppendEntriesMapLocked()
 }

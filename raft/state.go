@@ -33,11 +33,18 @@ type LogEntry struct {
 	Command any
 }
 
+type ApplyMsg struct {
+	Index   int
+	Term    int
+	Command any
+}
+
 type Config struct {
 	ElectionTimeoutMin time.Duration
 	ElectionTimeoutMax time.Duration
 	HeartbeatInterval  time.Duration
 	TickInterval       time.Duration
+	ApplyCh            chan ApplyMsg
 }
 
 func DefaultConfig() Config {
@@ -71,8 +78,10 @@ type AppendEntriesArgs struct {
 }
 
 type AppendEntriesReply struct {
-	Term    int
-	Success bool
+	Term          int
+	Success       bool
+	ConflictTerm  int // -1 if follower log is shorter than PrevLogIndex
+	ConflictIndex int
 }
 
 type Node struct {
@@ -97,6 +106,9 @@ type Node struct {
 	nextIndex  map[int]int
 	matchIndex map[int]int
 
+	applyCh   chan ApplyMsg
+	applyCond *sync.Cond
+
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	stopped  bool
@@ -118,10 +130,26 @@ func NewNode(id int, peers []int, transport Transport, cfg Config) *Node {
 		log:        []LogEntry{{Term: 0}}, // sentinel
 		nextIndex:  make(map[int]int),
 		matchIndex: make(map[int]int),
+		applyCh:    cfg.ApplyCh,
 		stopCh:     make(chan struct{}),
 	}
+	n.applyCond = sync.NewCond(&n.mu)
 	n.resetElectionTimerLocked()
 	return n
+}
+
+func (n *Node) CommitIndex() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.commitIndex
+}
+
+func (n *Node) LogSnapshot() []LogEntry {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := make([]LogEntry, len(n.log))
+	copy(out, n.log)
+	return out
 }
 
 func (n *Node) State() (term int, role Role, leaderID int) {

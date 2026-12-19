@@ -33,7 +33,6 @@ func (n *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	return reply
 }
 
-// HandleAppendEntries currently handles heartbeats and term updates only.
 func (n *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -55,8 +54,48 @@ func (n *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 
 	n.leaderID = args.LeaderID
 	n.resetElectionTimerLocked()
-
 	reply.Term = n.currentTerm
+
+	if args.PrevLogIndex >= len(n.log) {
+		reply.ConflictTerm = -1
+		reply.ConflictIndex = len(n.log)
+		return reply
+	}
+
+	if n.log[args.PrevLogIndex].Term != args.PrevLogTerm {
+		conflictTerm := n.log[args.PrevLogIndex].Term
+		idx := args.PrevLogIndex
+		for idx > 1 && n.log[idx-1].Term == conflictTerm {
+			idx--
+		}
+		reply.ConflictTerm = conflictTerm
+		reply.ConflictIndex = idx
+		return reply
+	}
+
+	for i, entry := range args.Entries {
+		idx := args.PrevLogIndex + 1 + i
+		if idx < len(n.log) {
+			if n.log[idx].Term != entry.Term {
+				n.log = n.log[:idx]
+				n.log = append(n.log, args.Entries[i:]...)
+				break
+			}
+		} else {
+			n.log = append(n.log, args.Entries[i:]...)
+			break
+		}
+	}
+
+	lastNewIndex := args.PrevLogIndex + len(args.Entries)
+	if args.LeaderCommit > n.commitIndex {
+		newCommit := min(args.LeaderCommit, lastNewIndex)
+		if newCommit > n.commitIndex {
+			n.commitIndex = newCommit
+			n.applyCond.Broadcast()
+		}
+	}
+
 	reply.Success = true
 	return reply
 }
